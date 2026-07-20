@@ -26,12 +26,8 @@ platforms = ["linux-64"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.pixi.pypi-options]
-no-build-isolation = ["pointops"]
-
 [tool.pixi.pypi-dependencies]
 segment-anything = { git = "https://github.com/facebookresearch/segment-anything.git" }
-pointops = { path = "libs/pointops" }
 psdframe = { path = "../../packages/psdframe", editable = true }
 initializerdefs = { path = "../../packages/initializerdefs", editable = true }
 psdstaticdataset = { path = "../../packages/psdstaticdataset", editable = true }
@@ -39,7 +35,27 @@ psdstaticdataset = { path = "../../packages/psdstaticdataset", editable = true }
 [tool.pixi.dependencies]
 cuda-version = "12.6.*"
 cuda = ">=12.6.3,<13"
+# Without ninja, torch's BuildExtension falls back to a serial distutils compile
+# loop and builds pointops on one core.
+ninja = ">=1.11"
+setuptools = ">=69"
+wheel = "*"
+# Needed by scripts/build_pointops.sh to install pointops into this environment.
+pip = ">=24"
 
 
 [tool.pixi.tasks]
-segment = "python segment.py"
+# pointops (libs/pointops) is a CUDA extension whose setup.py imports torch at
+# build time. It is not a [pypi-dependencies] entry: a plain re-solve of this
+# project's lock needs pixi/uv to run that setup.py to discover pointops' own
+# metadata before anything is installed, which fails with "No module named
+# 'torch'" -- see scripts/build_pointops.sh for the full explanation. Building
+# it as a task instead runs after `pixi install` has populated the environment.
+# `outputs` makes repeat runs a cache hit.
+build_pointops = { cmd = "bash scripts/build_pointops.sh", inputs = [
+    "libs/pointops/setup.py",
+    "libs/pointops/src/**/*",
+], outputs = [
+    ".pixi/envs/default/lib/python3.11/site-packages/pointops/_C*.so",
+] }
+segment = { cmd = "python segment.py", depends-on = ["build_pointops"] }
