@@ -17,7 +17,6 @@ from initializerdefs import (
     runtime_stop,
 )
 from PIL import Image
-from mesh_to_gaussians import mesh_to_gaussians
 import sam3d
 from download_sam import get_sam_checkpoint
 from segment_anything import build_sam, SamAutomaticMaskGenerator

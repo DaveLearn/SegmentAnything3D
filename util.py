@@ -406,7 +406,6 @@ def determine_table_instance_id(
                 table_instance_counts.append(instance_mask_near_table.sum())
 
     if len(table_instance_candidates) == 0:
-        print("no table candidates found")
         return -1
 
 
