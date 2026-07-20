@@ -17,7 +17,7 @@ dependencies = [
     "numpy>=1.26.4,<2.0",
 ]
 
-[tool.pixi.project]
+[tool.pixi.workspace]
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
