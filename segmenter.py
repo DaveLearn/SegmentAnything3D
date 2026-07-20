@@ -1,15 +1,9 @@
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, TypedDict
-from psdstaticdataset import StaticDataset
 from psdframe import Frame
 from initializerdefs import (
     SceneSetup,
-    ObjectsSpatialDef,
-    ParticlesSpatialDef,
-    ObjectSpatialDef,
-    GaussiansDef,
     ObjectSegmentations,
-    PointCloudObjectDef,
     InstanceMaskObjectsDef,
     Observations,
     ObservationFrame,
@@ -24,8 +18,6 @@ from util import Voxelize, determine_table_instance_id, num_to_natural
 import numpy as np
 import open3d as o3d
 import torch
-import pointops
-import pickle
 
 import logging
 
@@ -49,48 +41,6 @@ class LabelledPcd(TypedDict):
     color_names: List[str]
 
 
-def normals_from_depth(depth: torch.Tensor, K: torch.Tensor) -> torch.Tensor:
-    device = depth.device
-    dtype = depth.dtype
-
-    H, W = depth.shape
-    fx, fy = K[0, 0], K[1, 1]
-    cx, cy = K[0, 2], K[1, 2]
-
-    # Create grid of pixel coordinates
-    x = torch.arange(0, W, device=device, dtype=dtype)
-    y = torch.arange(0, H, device=device, dtype=dtype)
-    xx, yy = torch.meshgrid(x, y, indexing="xy")
-
-    # Compute 3D coordinates
-    X = (xx - cx) * depth / fx
-    Y = (yy - cy) * depth / fy
-    Z = depth
-
-    # Compute vectors from neighboring pixels
-    Vx = torch.zeros((H, W, 3), device=device, dtype=dtype)
-    Vy = torch.zeros((H, W, 3), device=device, dtype=dtype)
-
-    Vx[:, :-1, 0] = X[:, 1:] - X[:, :-1]
-    Vx[:, :-1, 1] = Y[:, 1:] - Y[:, :-1]
-    Vx[:, :-1, 2] = Z[:, 1:] - Z[:, :-1]
-
-    Vy[:-1, :, 0] = X[1:, :] - X[:-1, :]
-    Vy[:-1, :, 1] = Y[1:, :] - Y[:-1, :]
-    Vy[:-1, :, 2] = Z[1:, :] - Z[:-1, :]
-
-    # Compute normals using cross product
-    normals = torch.cross(Vx, Vy, dim=2)
-
-    # Normalize the normals
-    normals = torch.nn.functional.normalize(normals, dim=2)
-
-    # Replace NaN or infinite values
-    # normals = torch.nan_to_num(normals)
-
-    return normals
-
-
 def get_pcd(
     frame: Frame,
     bbox: Optional[o3d.geometry.OrientedBoundingBox] = None,
@@ -101,13 +51,6 @@ def get_pcd(
     assert frame.depth is not None, "Depth image is required to get point cloud"
 
     depth_img = frame.depth.cpu().numpy()
-    # normals = normals_from_depth(frame.depth, frame.K)[frame.depth > 0].cpu().numpy()
-    # this gives normals in camera space
-    normals = normals_from_depth(frame.depth, frame.K)
-    # convert to world space and numpy
-    normals = normals.view(-1, 3) @ frame.X_WV_opencv[:3, :3].cuda().T
-    normals = normals.reshape(frame.color.shape).cpu().numpy()
-
     color_image = frame.color.cpu().numpy()
 
     seg_path = None
@@ -148,13 +91,10 @@ def get_pcd(
         groups, depth, depth_scale=1.0, depth_trunc=200.0, convert_rgb_to_intensity=False
     )
     pcd_groups = o3d.geometry.PointCloud.create_from_rgbd_image(rgbd_groups, intrinsic, extrinsic, project_valid_depth_only=True)
-    # pcd_groups.normals = o3d.utility.Vector3dVector(normals[frame.depth.cpu().numpy() > 0, :].reshape(-1, 3))
-    # pcd_groups.estimate_normals()
 
     if bbox is not None:
         point_indices = bbox.get_point_indices_within_bounding_box(pcd_groups.points)
         pcd_groups = pcd_groups.select_by_index(point_indices)
-        # pcd_groups.normals = o3d.utility.Vector3dVector(normals.reshape(-1, 3)[point_indices])
         pcd_color = pcd_color.select_by_index(point_indices)
 
     if workspace_voxels is not None:
@@ -169,13 +109,9 @@ def get_pcd(
             # if less than 90% of the valid points are in the workspace,
             # or if less than 30% of the mask has valid depth remove the color
             if valid_points / valid_depth_count_dict[color] <= 0.5:
-                # print(f"removing color {color} because it has {valid_points} / {original_points} points in the workspace")
                 valid_mask = valid_mask & ~color_mask
-            # else:
-            # print(f"keeping color {color} because it has {valid_points} / {original_points} points in the workspace")
 
         pcd_groups = pcd_groups.select_by_index(indicies[valid_mask])
-        # pcd_groups.normals = o3d.utility.Vector3dVector(np.asarray(pcd_groups.normals).reshape(-1, 3)[valid_mask])
         pcd_color = pcd_color.select_by_index(indicies[valid_mask])
 
     pcd_groups.estimate_normals()
@@ -253,9 +189,6 @@ def seg_pcd(
                     temp_instances[color_name][~np.isin(temp_instances[color_name], this_group_ids)] = -1
                     mask_to_image(temp_instances[color_name] + 1).save(iter_dump_path / f"{color_name}.png")
 
-                # picke the temp_instances dict.
-                # group_instances = {color_name: temp_instances[color_name] for color_name in pcd_dict["color_names"]}
-                # pickle.dump(group_instances, open(iter_dump_path / "group_instances.pkl", "wb"))
 
     round_num = 0
 
@@ -265,7 +198,6 @@ def seg_pcd(
         print(f"Round {round_num}: merging {len(pcd_list)} point clouds", flush=True)
         new_pcd_list = []
         for indice in sam3d.pairwise_indices(len(pcd_list)):
-            # print(indice)
             # voxel_size in cal_2_scenes is actually the distance threshold for merging point groups
             # which is dependent on the depth error of the sensor, it is multiplied by 1.5 before use
             depth_error = 0.03  # 3cm depth error
@@ -289,106 +221,6 @@ def seg_pcd(
     group_mapping.apply_to_masks(instance_groups)
 
     return seg_dict, instance_groups, group_mapping
-
-
-def get_object_meshes(pcd_dict: LabelledPcd, dataset: StaticDataset, scene: SceneSetup) -> List[o3d.geometry.TriangleMesh]:
-    # first remove all points outside the workspace
-    voxel_grid = get_workspace_voxels(scene)
-
-    valid_mask = voxel_grid.check_if_included(o3d.utility.Vector3dVector(pcd_dict["coord"]))
-    pcd_dict = {k: v[valid_mask] for k, v in pcd_dict.items()}  # type: ignore
-
-    object_groups, _ = extract_object_and_table_groups(pcd_dict, dataset, scene)
-    # we calculate the full mesh then delete items from it, this prevents possion method from creating large blobs for the unseen parts of each object
-    full_mesh = construct_mesh(pcd_dict)
-    meshes = []
-    for group in object_groups:
-        mesh = get_mesh_for_group(full_mesh, pcd_dict, group)
-        meshes.append(mesh)
-    return meshes
-
-
-def get_object_pointclouds(pcd_dict: LabelledPcd, dataset: StaticDataset, scene: SceneSetup) -> List[PointCloudObjectDef]:
-    # first remove all points outside the workspace
-    voxel_grid = get_workspace_voxels(scene)
-
-    valid_mask = voxel_grid.check_if_included(o3d.utility.Vector3dVector(pcd_dict["coord"]))
-
-    # If a group doesn't have 90% of its points in the valid mask, remove it
-    for group in np.unique(pcd_dict["group"]):
-        mask = pcd_dict["group"] == group
-        total_points = np.sum(mask)
-        valid_points = np.sum(np.array(valid_mask)[mask])
-        if total_points > 0 and valid_points / total_points < 0.9:
-            # update valid_mask to exclude this group
-            valid_mask = np.array(valid_mask) & ~mask
-
-    pcd_dict = {k: v[valid_mask] for k, v in pcd_dict.items()}  # type: ignore
-
-    object_groups, _ = extract_object_and_table_groups(pcd_dict, dataset, scene)
-    point_clouds = []
-    for i, group in enumerate(object_groups):
-        group_dict: LabelledPcd = {k: v[pcd_dict["group"] == group] for k, v in pcd_dict.items()}  # type: ignore
-
-        point_cloud = PointCloudObjectDef(
-            object_id=i + 1,  # 1 offset for group
-            points=group_dict["coord"],
-            normals=group_dict["normals"],
-            color=group_dict["color"],
-        )
-
-        point_clouds.append(point_cloud)
-        logger.info(f"Object {point_cloud.object_id} has {len(point_cloud.points)} points")
-    return point_clouds
-
-
-def groups_in_view(pcd: LabelledPcd, frame: Frame) -> List[int]:
-    _, valid_mask = frame.project(torch.tensor(pcd["coord"]).float())
-    groups = np.unique(pcd["group"][valid_mask])
-    return groups.tolist()
-
-
-def construct_mesh(pcd_dict: LabelledPcd) -> o3d.geometry.TriangleMesh:
-    pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pcd_dict["coord"]))
-    pcd.colors = o3d.utility.Vector3dVector(pcd_dict["color"])
-    pcd.normals = o3d.utility.Vector3dVector(pcd_dict["normals"])
-    mesh, _ = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=9)
-    return mesh
-
-
-def get_mesh_for_group(mesh: o3d.geometry.TriangleMesh, pcd_dict: LabelledPcd, group: int) -> o3d.geometry.TriangleMesh:
-    coords = pcd_dict["coord"][pcd_dict["group"] == group]
-
-    vertices = np.asarray(mesh.vertices)
-
-    scene_coord = torch.tensor(vertices).cuda().contiguous().float()
-    new_offset = torch.tensor(scene_coord.shape[0]).cuda()
-    gen_coord = torch.tensor(coords).cuda().contiguous().float()
-    offset = torch.tensor(gen_coord.shape[0]).cuda()
-    _, dis = pointops.knn_query(1, gen_coord, offset, scene_coord, new_offset)  # type: ignore
-
-    # get indicies of all vertices
-    vertices_indices = torch.arange(0, len(vertices)).cuda()
-    indices = vertices_indices.cpu().numpy()
-
-    mask_dis = dis.reshape(-1).cpu().numpy() <= VOXEL_SIZE
-    object_mesh = mesh.select_by_index(indices[mask_dis])
-
-    # object_mesh = mesh.select_by_index(indices)
-    # return clean_and_watertight_mesh(object_mesh)
-    return object_mesh
-
-
-def extract_valid_groups_by_viewability(segmented_cloud: LabelledPcd, dataset: StaticDataset) -> List[int]:
-    visibilitiy = []
-    for f in dataset.frames:
-        groups = groups_in_view(segmented_cloud, f)
-        visibilitiy.extend(groups)
-
-    all_groups = np.unique(segmented_cloud["group"])
-    thresh = len(dataset.frames) - 1
-    valid_groups = [g for g in all_groups if visibilitiy.count(g) >= thresh and g >= 0]
-    return valid_groups
 
 
 def _erode_voxel_grid_xy(voxel_grid: o3d.geometry.VoxelGrid, layers: int) -> o3d.geometry.VoxelGrid:
@@ -439,82 +271,6 @@ def get_workspace_voxels(scene: SceneSetup, shrink_xy_m: float = 0.04) -> o3d.ge
     layers = max(0, int(np.round(shrink_xy_m / voxel_grid.voxel_size)))
     return _erode_voxel_grid_xy(voxel_grid, layers)
 
-
-def extract_table_group(segmented_cloud: LabelledPcd, valid_groups: List[int]) -> int:
-    # the table is the largest group so we use that.
-    group_points = segmented_cloud["group"]
-
-    # Find most frequent group from valid_groups
-    unique, counts = np.unique(group_points, return_counts=True)
-    freq_dict = dict(zip(unique, counts))
-    table_group = max((freq_dict[g], g) for g in valid_groups)[1]
-    return table_group
-
-
-def extract_object_and_table_groups(segmented_cloud: LabelledPcd, dataset: StaticDataset, scene: SceneSetup) -> Tuple[List[int], int]:
-    valid_groups = extract_valid_groups_by_viewability(segmented_cloud, dataset)
-    logger.info(f"Valid groups: {valid_groups}")
-    logger.info(f"removed : {len(np.unique(segmented_cloud['group'])) - len(valid_groups)} groups")
-
-    table_group = extract_table_group(segmented_cloud, valid_groups)
-    logger.info(f"Table group: {table_group}")
-
-    return [g for g in valid_groups if g != table_group], table_group
-
-
-def get_bounding_box_corners_from_gaussians(gaussians: GaussiansDef, density: float = 0.5) -> np.ndarray:
-    xyz = gaussians.xyz  # Shape: [N, 3]
-    scales = gaussians.scaling  # Shape: [N, 3]
-    quaternions = gaussians.rotations  # Shape: [N, 4]
-
-    # Calculate the extent of the bounding box based on the density
-    extent = scales * np.sqrt(-2 * np.log(1 - density))  # Shape: [N, 3]
-
-    # Create the 8 corners of the bounding box in local space
-    local_corners = np.array([[-1, -1, -1], [1, -1, -1], [-1, 1, -1], [1, 1, -1], [-1, -1, 1], [1, -1, 1], [-1, 1, 1], [1, 1, 1]])  # Shape: [8, 3]
-
-    # Scale the local corners by the extent
-    local_corners = local_corners * extent[:, np.newaxis, :]  # Shape: [N, 8, 3]
-
-    # Convert quaternions to rotation matrices
-    w, x, y, z = quaternions[:, 0], quaternions[:, 1], quaternions[:, 2], quaternions[:, 3]
-    rotation_matrices = np.stack(
-        [
-            1 - 2 * y**2 - 2 * z**2,
-            2 * x * y - 2 * z * w,
-            2 * x * z + 2 * y * w,
-            2 * x * y + 2 * z * w,
-            1 - 2 * x**2 - 2 * z**2,
-            2 * y * z - 2 * x * w,
-            2 * x * z - 2 * y * w,
-            2 * y * z + 2 * x * w,
-            1 - 2 * x**2 - 2 * y**2,
-        ],
-        axis=-1,
-    ).reshape(-1, 3, 3)  # Shape: [N, 3, 3]
-
-    # Apply rotation to the corners
-    rotated_corners = np.einsum("nij,nkj->nki", rotation_matrices, local_corners)  # Shape: [N, 8, 3]
-
-    # Translate the corners to the position of the Gaussians
-    world_corners = rotated_corners + xyz[:, np.newaxis, :]  # Shape: [N, 8, 3]
-
-    return world_corners
-
-
-def get_scene_bounding_box(scene: SceneSetup) -> o3d.geometry.OrientedBoundingBox:
-    table_xyz = scene.ground_gaussians.xyz  # ground_gaussians.xyz
-
-    table_plane = scene.ground_plane
-    table_normal = np.array([table_plane[0], table_plane[1], table_plane[2]])
-    table_pcd_extruded = np.array(table_xyz).copy()
-
-    new_points = table_xyz + table_normal  # 1 meter above the table
-    table_pcd_extruded = np.append(table_pcd_extruded, new_points, axis=0)
-
-    o3d_pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(table_pcd_extruded))
-    obb = o3d_pcd.get_oriented_bounding_box()
-    return obb
 
 
 def mask_to_image(mask: np.ndarray) -> Image.Image:
@@ -578,44 +334,6 @@ def initialize_scene(dataset: Observations, scene: SceneSetup, intermediate_outp
     for k, v in instance_groups.items():
         instance_groups[k][~np.isin(v, valid_group_ids)] = -1
 
-    """
-            # TODO: remove points on wrong side of table plane
-    object_meshes = get_object_meshes(segmented_cloud, dataset, scene)
-
-    clean_meshes = []
-    valid_object_meshes = []
-
-    for i, mesh in enumerate(object_meshes):
-        clean_mesh = clean_and_watertight_mesh(mesh)
-        if clean_mesh.has_triangles():
-            valid_object_meshes.append(mesh)
-            clean_meshes.append(clean_mesh)
-        else:
-            logger.warning(f"Mesh {i} is not clean and watertight, ignoring")
-
-    # create particles from meshes
-    object_particles = [fill_mesh_with_particles(mesh, PARTICLE_RADIUS) for mesh in clean_meshes]
-
-    # create gaussians from meshes
-    object_gaussians = [mesh_to_gaussians(mesh) for mesh in valid_object_meshes]
-
-    objects: List[ObjectSpatialDef] = []
-    object_id = 0
-    for i, (particles, gaussians) in enumerate(zip(object_particles, object_gaussians)):
-        # if we didn't fit any particles, just ignore the object
-        if len(particles.xyz) == 0:
-            logger.warning(f"Object {i} has no particles, ignoring")
-            continue
-        
-        object_id += 1
-        objects.append(ObjectSpatialDef(
-            object_id=object_id,
-            particles=particles,
-            gaussians=gaussians
-        ))
-
-    """
-    # point_clouds = get_object_pointclouds(segmented_cloud, dataset, scene)
     frame_ids = []
     masks = []
 
