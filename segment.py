@@ -77,7 +77,7 @@ def run():
     )
     
     
-    objects = initialize_scene(dataset, scene, intermediate_outputs_path=output_dir)
+    objects = initialize_scene(dataset, scene)
 
     logger.info("Saving objects...")
     

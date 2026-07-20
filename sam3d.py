@@ -5,7 +5,7 @@ Author: Yunhan Yang (yhyang.myron@gmail.com)
 """
 
 import os
-from typing import List, Optional
+from typing import Optional
 import cv2
 import numpy as np
 import open3d as o3d
@@ -17,8 +17,6 @@ from segment_anything import build_sam, SamAutomaticMaskGenerator
 from PIL import Image
 from os.path import join
 from util import *
-
-
 
 
 def pcd_ensemble(org_path, new_path, data_path, vis_path):
@@ -105,7 +103,7 @@ def get_pcd(scene_name, color_name, rgb_path, mask_generator, save_2dmask_path):
     points[:,2] = uv_depth[:,2]
     points_world = np.dot(points, np.transpose(pose))
     group_ids = num_to_natural(group_ids)
-    save_dict = dict(coord=points_world[:,:3], color=colors, group=group_ids, color_names=[color_name])
+    save_dict = dict(coord=points_world[:,:3], color=colors, group=group_ids)
     return save_dict
 
 
@@ -124,7 +122,6 @@ def make_open3d_point_cloud(input_dict, voxelize, th):
 def cal_group(input_dict, new_input_dict, match_inds, ratio=0.5, group_mapping: Optional[ColorGroupInstanceMapping] = None):
     group_0 = input_dict["group"]
     group_1 = new_input_dict["group"]
-
 
     id_offset = group_0.max() + 1
     group_1[group_1 != -1] += id_offset
@@ -185,21 +182,19 @@ def cal_2_scenes(pcd_list, index, voxel_size, voxelize, th=50, group_mapping: Op
         return input_dict_0
 
     # Cal Dul-overlap
-    match_inds = get_matching_indices(pcd1, pcd0, 1.5 * voxel_size, 1) 
+    match_inds = get_matching_indices(pcd1, pcd0, 1.5 * voxel_size, 1)
     pcd1_new_group = cal_group(input_dict_0, input_dict_1, match_inds, group_mapping=group_mapping)
     # print(pcd1_new_group)
 
-    match_inds = get_matching_indices(pcd0, pcd1, 1.5 * voxel_size, 1) 
+    match_inds = get_matching_indices(pcd0, pcd1, 1.5 * voxel_size, 1)
     input_dict_1["group"] = pcd1_new_group
     pcd0_new_group = cal_group(input_dict_1, input_dict_0, match_inds, group_mapping=group_mapping)
     # print(pcd0_new_group)
 
     pcd_new_group = np.concatenate((pcd0_new_group, pcd1_new_group), axis=0)
-    
     pcd_new_coord = np.concatenate((input_dict_0["coord"], input_dict_1["coord"]), axis=0)
     pcd_new_color = np.concatenate((input_dict_0["color"], input_dict_1["color"]), axis=0)
-    pcd_new_normals = np.concatenate((input_dict_0["normals"], input_dict_1["normals"]), axis=0)
-    
+
     new_color_names = input_dict_0["color_names"] + input_dict_1["color_names"]
 
     new_groups_natural = num_to_natural(pcd_new_group)
@@ -207,7 +202,7 @@ def cal_2_scenes(pcd_list, index, voxel_size, voxelize, th=50, group_mapping: Op
     if group_mapping is not None:
         group_mapping.map_groups(pcd_new_group, new_groups_natural, new_color_names)
 
-    pcd_dict = dict(coord=pcd_new_coord, color=pcd_new_color, group=new_groups_natural, normals=pcd_new_normals)
+    pcd_dict = dict(coord=pcd_new_coord, color=pcd_new_color, group=new_groups_natural)
 
     pcd_dict = voxelize(pcd_dict)
     pcd_dict["color_names"] = new_color_names # voxelize trashes this member, so we add it afterwards
@@ -250,7 +245,7 @@ def seg_pcd(scene_name, rgb_path, data_path, save_path, mask_generator, voxel_si
     gen_coord = torch.tensor(seg_dict["coord"]).cuda().contiguous().float()
     offset = torch.tensor(gen_coord.shape[0]).cuda()
     gen_group = seg_dict["group"]
-    indices, dis = pointops.knn_query(1, gen_coord, offset, scene_coord, new_offset) # type: ignore
+    indices, dis = pointops.knn_query(1, gen_coord, offset, scene_coord, new_offset)
     indices = indices.cpu().numpy()
     group = gen_group[indices.reshape(-1)].astype(np.int16)
     mask_dis = dis.reshape(-1).cpu().numpy() > 0.6
